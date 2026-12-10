@@ -360,3 +360,53 @@ test('allowedCodecs hides renditions the browser cannot decode', async () => {
   await h264.proxy.buildMaster();
   assert.equal(h264.proxy.info.chosenKey, 'chunked|H.264');
 });
+
+// ---------------------------------------------------------------- 1440p ad break fallback
+test('1440p with ads everywhere: plays a clean lower rendition for the break, then returns', async () => {
+  const hevcMaster = master({ prefix: 'site', extra: HEVC_EXTRA }); // only the web "site" flavor offers 1440p
+  const url1440 = 'https://v.ttvnw.net/hevc/1440p60.m3u8';
+  const clean1080 = 'https://v.ttvnw.net/mobile/chunked.m3u8';
+  const h = harness({
+    masters: { ...masterFor, site: hevcMaster },
+    playlists: { [url1440]: ADS, [clean1080]: CLEAN },
+  });
+  await h.proxy.buildMaster();
+  const key = h.proxy.info.chosenKey;
+  assert.match(key, /1440p60/);
+
+  const r = await h.proxy.handleVariant(url1440, key, 12_000_000);
+  assert.equal(r.code, 200);
+  assert.equal(r.text, CLEAN);
+  assert.equal(r.url, clean1080);
+  assert.equal(h.proxy.preferred.has(key), false); // not pinned: the next poll asks for 1440p again
+  assert.equal(h.events.filter(([, m]) => /playing 1080p60 until the ad break ends/.test(m)).length, 1);
+
+  // second poll during the same break: still clean, no repeated event, no extra master fetches
+  h.advance(2000);
+  const fetchedBefore = h.fetched.filter((u) => u.includes('usher')).length;
+  const r2 = await h.proxy.handleVariant(url1440, key, 12_000_000);
+  assert.equal(r2.text, CLEAN);
+  assert.equal(h.events.filter(([, m]) => /until the ad break ends/.test(m)).length, 1);
+  assert.equal(h.fetched.filter((u) => u.includes('usher')).length, fetchedBefore);
+
+  // break over: the 1440p playlist is clean again and is served directly
+  h.setPlaylist(url1440, CLEAN);
+  const r3 = await h.proxy.handleVariant(url1440, key, 12_000_000);
+  assert.equal(r3.url, url1440);
+  assert.equal(h.proxy.preferred.get(key), url1440);
+});
+
+test('1440p fallback never fires when a same-quality clean flavor exists, and never serves ads as a "fallback"', async () => {
+  const hevc = master({ prefix: 'hevc', extra: HEVC_EXTRA });
+  const a = 'https://v.ttvnw.net/hevc/1440p60.m3u8';
+  const h = harness({ masters: { ...masterFor, mobile: hevc, site: hevc }, playlists: { [a]: ADS } });
+  await h.proxy.buildMaster();
+  const key = h.proxy.info.chosenKey;
+  // every lower rendition also has ads -> ads pass through, one warning
+  const playlists = {};
+  for (const t of flavorTypes) for (const q of ['chunked', '720p60', '480p30']) playlists[`https://v.ttvnw.net/${t}/${q}.m3u8`] = ADS;
+  for (const [u, t] of Object.entries(playlists)) h.setPlaylist(u, t);
+  const r = await h.proxy.handleVariant(a, key, 12_000_000);
+  assert.equal(r.text, ADS);
+  assert.ok(h.events.some(([, m]) => /Mid-roll ads detected/.test(m)));
+});

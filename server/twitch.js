@@ -344,15 +344,15 @@ export class TwitchClient {
    * Tries token modes in order, skipping ones that recently failed (except
    * anonymous). Resolves {value, signature, mode} or null.
    */
-  async getStreamPlaybackToken(channel, params = AD_FREE_PARAM_SETS[0]) {
+  async getStreamPlaybackToken(channel, params = AD_FREE_PARAM_SETS[0], { anonymousOnly = false } = {}) {
     const query = `query PlaybackAccessToken_Template($channelName: String!, $params: PlaybackAccessTokenParams!) {
       streamPlaybackAccessToken(channelName: $channelName, params: $params) { value signature __typename }
     }`;
     const variables = { channelName: channel, params };
 
     const attempts = [];
-    if (this.webToken) attempts.push(['web-login', { Authorization: `OAuth ${this.webToken}` }]);
-    if (this.token) {
+    if (this.webToken && !anonymousOnly) attempts.push(['web-login', { Authorization: `OAuth ${this.webToken}` }]);
+    if (this.token && !anonymousOnly) {
       // An OAuth token only works with the client id it was issued to.
       attempts.push(['login', { Authorization: `OAuth ${this.token}`, 'Client-ID': OAUTH_CLIENT_ID }]);
       attempts.push(['login-web', { Authorization: `OAuth ${this.token}` }]);
@@ -367,7 +367,7 @@ export class TwitchClient {
       const { data, error } = await this.gql(query, variables, headers);
       const t = data?.streamPlaybackAccessToken;
       if (t?.value && t?.signature) {
-        this.lastTokenMode = mode;
+        if (!anonymousOnly) this.lastTokenMode = mode;
         return { value: t.value, signature: t.signature, mode };
       }
       log.debug(`playback token via '${mode}' failed`);

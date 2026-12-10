@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-9146FF.svg?style=flat-square)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A5%2020-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![Docker Compose](https://img.shields.io/badge/docker%20compose-%E2%9C%93-2496ED?style=flat-square&logo=docker&logoColor=white)](#-docker)
-[![Tests](https://img.shields.io/badge/tests-75%20passing-2EA043?style=flat-square)](#-install--run)
+[![Tests](https://img.shields.io/badge/tests-77%20passing-2EA043?style=flat-square)](#-install--run)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-9146FF?style=flat-square)](https://github.com/YOUR_USERNAME/twitch-webui/pulls)
 
 [Install & Run](#-install--run) · [Docker](#-docker) · [Features](#-features) · [VODs](#vods) · [Miniplayer](#miniplayer) · [Chat](#chat) · [Multiview](#multiview) · [Shortcuts](#-keyboard-shortcuts) · [API](#-api)
@@ -16,7 +16,7 @@
 
 ## ✨ Highlights
 
-- 🚫 **Ad-block HLS proxy** — five token flavors, ad-marker scanning, smart flavor rotation; if nothing clean exists the ad playlist passes through unchanged, **never quality degradation**
+- 🚫 **Ad-block HLS proxy** — five token flavors, ad-marker scanning, smart flavor rotation; at 1440p (where only web-session tokens, which carry ads, offer the rendition) it plays a clean lower rendition for the length of the ad break and switches back by itself; if nothing clean exists at all the ad playlist passes through unchanged
 - 🪟 **Miniplayer** — navigate away from a playing stream and it keeps playing in a small, draggable window while you browse
 - ⏯️ **VOD resume** — VODs pick up where you stopped (this app's own record, merged with your twitch.tv watch history when a web token is set), with *Start over* and "Resume 1:23:45" labels in VOD lists
 - 🗨️ **VOD chat replay** — the recorded chat scrolls in sync with the video, follows seeks, and needs no login
@@ -27,7 +27,7 @@
 - 🔍 **Browse & playback** — followed-live, categories, channel search, VODs, clips, audio-only
 - 🩺 **Diagnostics** — per-flavor rendition tables, token-mode status, failure reasons
 - 🐳 **Docker-ready** — `docker compose up -d --build` and you're live; healthcheck included, config survives rebuilds
-- 🧪 **75 unit tests** — pure logic with mocked `fetch` & fake IRC sockets, powered by Node's built-in `node:test`
+- 🧪 **77 unit tests** — pure logic with mocked `fetch` & fake IRC sockets, powered by Node's built-in `node:test`
 
 ![Player](docs/screenshots/main.png)
 
@@ -55,7 +55,7 @@
 npm install
 npm start          # http://127.0.0.1:3010
 npm run dev        # same with --watch
-npm test           # 75 unit tests (pure logic, mocked fetch & fake IRC sockets)
+npm test           # 77 unit tests (pure logic, mocked fetch & fake IRC sockets)
 ```
 
 **Login** (Settings → Login, or the sidebar button):
@@ -149,6 +149,7 @@ The omnibox accepts channel names and any twitch.tv URL — channel, `/videos/<i
 1. Masters are fetched for all **five token flavors** (android/mobile first by default); the best rendition for the requested quality is listed first, with every lower-bitrate rendition kept selectable.
 2. Variant playlists are scanned for ad markers (`twitch-stitched-ad`, `stitched-ad`, `EXT-X-SCTE35`, `stitchedad`).
 3. On ads the proxy **rotates flavors**, using another flavor only if it offers the SAME quality key at ≥ 70% of the requested bandwidth (4s rotation cooldown, per-key "preferred clean URL" cache, fresh-master re-derive on expired URLs).
+4. If no flavor has a clean version of that quality (typical at 1440p), the proxy swaps in the best **ad-free lower rendition** from account-independent (anonymous) tokens for that playlist poll only. The next poll asks for the requested quality again, so playback returns to it as soon as the break ends. One info event per break tells you what happened.
 4. If nothing clean exists, the ad playlist passes through unchanged — **never quality degradation** — with a one-time warning toast.
 
 ### Segments
@@ -232,7 +233,7 @@ Implemented in `server/chat.js` (IRC bridge + pure IRC parsing helpers), `server
 | `Esc` | exit fullscreen |
 | `?` | help |
 
-Watch page (single player): `Space`/`K` play-pause · `←`/`→` ±5 s · `J`/`L` ±10 s · `↑`/`↓` volume · `M` mute · `F` fullscreen · `T` theater · `End` live edge (lands ~2.5 s behind the newest segment).
+Watch page (single player): `Space`/`K` play-pause · `←`/`→` ±5 s · `J`/`L` ±10 s · `↑`/`↓` volume · `M` mute · `F` fullscreen · `T` theater · `End` jump to live (lands ~2.5 s behind the newest segment).
 
 ## 🔌 API
 

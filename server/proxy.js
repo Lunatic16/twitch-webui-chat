@@ -38,31 +38,38 @@ export class HLSAdBlockProxy {
     this.notedQuality = null;
     this.masterPreset = null; // known-good preset after the first success
     this.adWarned = false;
+    this.fallbackNoted = false;
+    this.fallbackRetryAt = 0; // after a failed search, wait before hammering Twitch again
+    this.fallbackCache = null; // {at, list} clean lower renditions, newest-first by bandwidth
+    this.anonTokens = new Map(); // preset -> token that is not tied to the viewer's account
     this.info = null; // exposed to the UI via session meta
     this.lastActivity = now();
   }
 
   // ---- master ----------------------------------------------------------
-  async _masterUrl(preset) {
-    let cached = this.tokens.get(preset);
+  // anon=true asks for a token that is not tied to the viewer's account (ads are stitched per account).
+  async _masterUrl(preset, anon = false) {
+    const store = anon ? this.anonTokens : this.tokens;
+    let cached = store.get(preset);
     if (!cached) {
-      const t = await this.twitch.getStreamPlaybackToken(this.channel, AD_FREE_PARAM_SETS[preset]);
+      const t = await this.twitch.getStreamPlaybackToken(this.channel, AD_FREE_PARAM_SETS[preset], anon ? { anonymousOnly: true } : undefined);
       if (!t) return null;
       cached = { value: t.value, signature: t.signature };
-      this.tokens.set(preset, cached);
+      store.set(preset, cached);
     }
     return buildUsherUrl(this.channel, cached.value, cached.signature);
   }
 
-  async _fetchMaster(preset) {
+  async _fetchMaster(preset, anon = false) {
+    const store = anon ? this.anonTokens : this.tokens;
     // A cached token may have expired; drop it and retry once with a fresh one.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const hadCache = this.tokens.has(preset);
-      const url = await this._masterUrl(preset);
+      const hadCache = store.has(preset);
+      const url = await this._masterUrl(preset, anon);
       if (!url) return null;
       const master = await this.fetchText(url);
       if (master && master.includes('#EXT-X-STREAM-INF')) return master;
-      this.tokens.delete(preset);
+      store.delete(preset);
       if (!hadCache) break;
     }
     return null;
@@ -160,11 +167,24 @@ export class HLSAdBlockProxy {
 
     if (!playlistHasAds(text)) {
       this.preferred.set(videoId, upstream);
+      this.fallbackNoted = false;
       return { code: 200, text, url: upstream };
     }
 
     const clean = await this._rotateForClean(videoId, minBw);
     if (clean) return { code: 200, ...clean };
+
+    // Typical at 1440p: only the web-session tokens offer it, and those carry the ads.
+    // Play a clean lower rendition for the length of the break (this poll only; the
+    // next poll asks for the requested quality again, so it switches back by itself).
+    const lower = await this._cleanLowerRendition(minBw);
+    if (lower) {
+      if (!this.fallbackNoted) {
+        this.fallbackNoted = true;
+        this.onEvent('info', `Ad-block: no ad-free '${videoId.split('|')[0]}' available; playing ${lower.label} until the ad break ends`);
+      }
+      return { code: 200, text: lower.text, url: lower.url };
+    }
 
     // Nothing clean at the same quality: pass the ads through rather than
     // silently dropping to a lower rendition.
@@ -211,6 +231,36 @@ export class HLSAdBlockProxy {
         return { text, url: variant.uri };
       }
     }
+    return null;
+  }
+
+  /**
+   * Best ad-free rendition below the requested bandwidth, using account-independent
+   * tokens. The candidate list is cached briefly so a long ad break costs one
+   * master fetch per flavor, not one per playlist poll.
+   */
+  async _cleanLowerRendition(minBw) {
+    const t = this.now();
+    if (t < this.fallbackRetryAt) return null;
+    if (!this.fallbackCache || t - this.fallbackCache.at > 30_000) {
+      const list = [];
+      const n = AD_FREE_PARAM_SETS.length;
+      const masters = await Promise.all(Array.from({ length: n }, (_, p) => this._fetchMaster(p, true).catch(() => null)));
+      for (const master of masters) {
+        if (!master) continue;
+        for (const v of this._filterCodecs(parseMasterVariants(master))) if (!isAudioOnlyVariant(v)) list.push(v);
+      }
+      list.sort((a, b) => b.bandwidth - a.bandwidth);
+      this.fallbackCache = { at: t, list };
+    }
+    // Only renditions below the one being replaced; highest first. Try a few, since
+    // some flavors serve ads on every rendition.
+    const below = this.fallbackCache.list.filter((v) => !minBw || v.bandwidth < minBw);
+    for (const v of below.slice(0, 4)) {
+      const text = await this.fetchText(v.uri);
+      if (text !== null && !playlistHasAds(text)) return { text, url: v.uri, label: variantLabel(v) };
+    }
+    this.fallbackRetryAt = t + ROTATE_COOLDOWN_MS;
     return null;
   }
 
